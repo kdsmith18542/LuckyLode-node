@@ -4525,6 +4525,7 @@ void static LuckyStaker(CWallet *pwallet)
 
             if (ProcessBlockFound(pblock, *pwallet, reservekey))
             {
+                LOCK(cs_main);
                 LogPrintf("Using %s algorithm:\n", ASSETCHAINS_ALGORITHMS[ASSETCHAINS_ALGO]);
                 LogPrintf("Staked block found  \n  hash: %s  \ntarget: %s\n", pblock->GetHash(newHeight).GetHex(), hashTarget.GetHex());
                 printf("Found block %d \n", newHeight);
