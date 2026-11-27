@@ -1869,6 +1869,16 @@ void komodo_args(char *argv0)
         }
 
         auto numEras = mainVerusCurrency.rewards.size();
+        if (!numEras)
+        {
+            // Fail closed with a clean message instead of segfaulting on
+            // rewards[0] below (the `lucky` CLI once died here for every
+            // LUCKYLODE chain because its standalone currency copy in
+            // rpc/client.cpp had no LUCKYLODE schedule).
+            fprintf(stderr, "error: no emission eras for chain %s (testmode %d); refusing to continue\n",
+                name.c_str(), (int)PBAAS_TESTMODE);
+            exit(EXIT_FAILURE);
+        }
         ASSETCHAINS_LASTERA = numEras - 1;
         OverrideSetArg("-ac_eras", to_string(numEras));
 

@@ -986,6 +986,71 @@ CCurrencyDefinition::CCurrencyDefinition(const std::string &currencyName, bool t
 
             *this = CCurrencyDefinition(uniCurrency);
         }
+        else if (name == "LUCKYLODE" && !testMode)
+        {
+            // Lucky Lode mainnet emission (mirrors the node-side schedule
+            // in pbaas/crosschainrpc.cpp — this file carries a standalone
+            // copy for the CLI's minimal link; keep the two in sync or the
+            // `lucky` CLI segfaults on empty eras for LUCKYLODE chains).
+            UniValue uniEras(UniValue::VARR);
+            UniValue uniEra1(UniValue::VOBJ);
+            uniEra1.pushKV("reward", 0);
+            uniEra1.pushKV("decay", 100000000);
+            uniEra1.pushKV("halving", 1);
+            uniEra1.pushKV("eraend", 10080);
+            uniEras.push_back(uniEra1);
+
+            UniValue uniEra2(UniValue::VOBJ);
+            uniEra2.pushKV("reward", (int64_t)1600000000); // 16 LKYL
+            uniEra2.pushKV("decay", 0);
+            uniEra2.pushKV("halving", 1051920);
+            uniEra2.pushKV("eraend", 4217760);
+            uniEras.push_back(uniEra2);
+
+            UniValue uniEra3(UniValue::VOBJ);
+            uniEra3.pushKV("reward", (int64_t)100000000); // 1 LKYL tail
+            uniEra3.pushKV("decay", 0);
+            uniEra3.pushKV("halving", 0);
+            uniEra3.pushKV("eraend", 0);
+            uniEras.push_back(uniEra3);
+
+            uniCurrency.pushKV("eras", uniEras);
+
+            *this = CCurrencyDefinition(uniCurrency);
+        }
+        else if (name == "LUCKYLODETEST" || (testMode && name == "LUCKYLODE"))
+        {
+            // Lucky Lode testnet: no preallocation (no premine); schedule
+            // mirrors mainnet (see pbaas/crosschainrpc.cpp — keep in sync).
+            UniValue uniEras(UniValue::VARR);
+            UniValue uniEra1(UniValue::VOBJ);
+            uniEra1.pushKV("reward", 0);
+            uniEra1.pushKV("decay", 100000000);
+            uniEra1.pushKV("halving", 1);
+            uniEra1.pushKV("eraend", 10080);
+            uniEras.push_back(uniEra1);
+
+            UniValue uniEra2(UniValue::VOBJ);
+            uniEra2.pushKV("reward", (int64_t)1600000000);
+            uniEra2.pushKV("decay", 0);
+            uniEra2.pushKV("halving", 1051920);
+            uniEra2.pushKV("eraend", 4217760);
+            uniEras.push_back(uniEra2);
+
+            UniValue uniEra3(UniValue::VOBJ);
+            uniEra3.pushKV("reward", (int64_t)100000000);
+            uniEra3.pushKV("decay", 0);
+            uniEra3.pushKV("halving", 0);
+            uniEra3.pushKV("eraend", 0);
+            uniEras.push_back(uniEra3);
+
+            uniCurrency.pushKV("eras", uniEras);
+
+            uniCurrency.pushKV("initialtarget",
+                "00000df2d2000000000000000000000000000000000000000000000000000000");
+
+            *this = CCurrencyDefinition(uniCurrency);
+        }
         else if (name == "VRSCTEST" || (testMode && name == "VRSC"))
         {
             name = "VRSCTEST";
