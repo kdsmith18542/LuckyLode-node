@@ -67,6 +67,7 @@
 using namespace std;
 
 extern void ThreadSendAlert();
+extern uint32_t ASSETCHAINS_ALGO, ASSETCHAINS_LUCKYHASH;
 extern int32_t KOMODO_LOADINGBLOCKS;
 extern int32_t KOMODO_MININGTHREADS;
 extern bool LUCKY_MINTBLOCKS;
@@ -1061,6 +1062,15 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
         LogPrintf("Prune configured to target %uMiB on disk for block and undo files.\n", nPruneTarget / 1024 / 1024);
         fPruneMode = true;
+        // Lucky Lode: pruned nodes cannot validate Luckynode Draw claims.
+        // Winner resolution needs historical identity transaction bodies
+        // (LookupIdentity/LookupFirstIdentity fallbacks); pruning deletes
+        // them, so a pruned node silently computes fewer entrants, picks a
+        // different winner, and forks away from archival nodes. Refuse to
+        // start pruned on LuckyHash chains until draws are finality-lagged.
+        if (ASSETCHAINS_ALGO == ASSETCHAINS_LUCKYHASH) {
+            return InitError(_("Lucky Lode: -prune is not supported on LuckyHash chains (pruned nodes cannot validate draw claims). Run an archival node."));
+        }
     }
 
     RegisterAllCoreRPCCommands(tableRPC);
@@ -1783,6 +1793,26 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             pblocktree->WriteFlag("addressindex", fAddressIndex);
             fprintf(stderr,"set addressindex, will reindex. sorry will take a while.\n");
             fReindex = true;
+        }
+
+        // Lucky Lode: identity/address index format gate (doc 04 §4.3).
+        // A format bump means an index-layout change shipped; running
+        // the old layout under the new draw validation would reject
+        // valid prize-claim blocks chain-wide. Fail closed, and stamp
+        // the current format on fresh datadirs and reindex runs.
+        int nStoredIndexFormat = 0;
+        if (pblocktree->ReadIndexFormatVersion(nStoredIndexFormat))
+        {
+            if (nStoredIndexFormat != LUCKY_IDENTITY_INDEX_FORMAT)
+            {
+                delete pblocktree;
+                pblocktree = NULL;
+                return InitError(_("Identity/address index format changed. Restart with -reindex to rebuild the index."));
+            }
+        }
+        else
+        {
+            pblocktree->WriteIndexFormatVersion(LUCKY_IDENTITY_INDEX_FORMAT);
         }
 
         fSpentIndex = true;

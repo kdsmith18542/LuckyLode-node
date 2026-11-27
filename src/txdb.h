@@ -99,6 +99,13 @@ public:
     bool GetStats(CCoinsStats &stats) const;
 };
 
+/** Lucky Lode: identity/address index format version (doc 04 §4.3 gate).
+ * The Luckynode Draw validates claims against identity data resolved
+ * through these indexes; an index built by an older format would silently
+ * compute wrong draws and reject valid claim blocks chain-wide. Any
+ * index-layout change must bump this version; a mismatch fails closed. */
+static const int LUCKY_IDENTITY_INDEX_FORMAT = 1;
+
 /** Access to the block database (blocks/index/) */
 class CBlockTreeDB : public CDBWrapper
 {
@@ -132,6 +139,8 @@ public:
     bool ReadTimestampBlockIndex(const uint256 &hash, unsigned int &logicalTS);
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue);
+    bool WriteIndexFormatVersion(int nVersion);
+    bool ReadIndexFormatVersion(int &nVersion);
     bool LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex);
     bool blockOnchainActive(const uint256 &hash);
     UniValue Snapshot(int top);

@@ -2563,6 +2563,14 @@ bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) {
     return true;
 }
 
+bool CBlockTreeDB::WriteIndexFormatVersion(int nVersion) {
+    return Write(std::make_pair(DB_FLAG, std::string("identityindexformat")), nVersion);
+}
+
+bool CBlockTreeDB::ReadIndexFormatVersion(int &nVersion) {
+    return Read(std::make_pair(DB_FLAG, std::string("identityindexformat")), nVersion);
+}
+
 bool CBlockTreeDB::blockOnchainActive(const uint256 &hash) {
     BlockMap::const_iterator it = mapBlockIndex.find(hash);
     CBlockIndex* pblockindex = it != mapBlockIndex.end() ? it->second : NULL;
