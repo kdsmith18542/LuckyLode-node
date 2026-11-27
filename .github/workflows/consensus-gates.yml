@@ -38,10 +38,11 @@ jobs:
             arch: aarch64
     steps:
       - uses: actions/checkout@v4
-      - name: toolchain + libsodium/boost headers
+      - name: toolchain + libsodium/boost/curl headers
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y g++ gcc libsodium-dev libboost-all-dev pkg-config
+          sudo apt-get install -y g++ gcc libsodium-dev libboost-all-dev \
+            libcurl4-openssl-dev libssl-dev pkg-config
       - name: run all eight KAT gates
         run: sh src/crypto/lucky_kat.sh
 

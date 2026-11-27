@@ -77,7 +77,7 @@ $CXX -O2 -std=c++11 -I"$(dirname "$DIR")" "$DIR/lucky_seed_kat.cpp" -o "$OUT/luc
 # -I src (not just src/crypto): haraka_portable.h includes
 # "crypto/sse2neon.h" on aarch64, which resolves only from the src root.
 $CC -O2 $SYS_DEFS -c -I"$DIR" -I"$(dirname "$DIR")" "$DIR/haraka_portable.c" -o "$OUT/haraka_portable.o"
-$CXX -O2 -I"$(dirname "$DIR")" $SODIUM_INC $SYS_DEFS \
+$CXX -O2 -I"$(dirname "$DIR")" -I"$DIR/kat_stubs" $SODIUM_INC $SYS_DEFS \
     "$DIR/lucky_pos_kat.cpp" \
     "$(dirname "$DIR")/primitives/nonce.cpp" \
     "$(dirname "$DIR")/arith_uint256.cpp" "$(dirname "$DIR")/uint256.cpp" \
