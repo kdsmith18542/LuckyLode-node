@@ -3974,6 +3974,19 @@ uint32_t LuckyPrizeEpoch()
     return cached;
 }
 
+// Cache store for ComputeLuckyPrizeDraw (declared here so every return
+// path below records its result; see the lookup above).
+static CCriticalSection cs_prizeDrawCache;
+static std::map<std::pair<uint32_t, uint256>,
+                std::pair<CLuckyPrizeDraw, int64_t>> prizeDrawCache; // ((epoch, boundary hash) -> (draw, cache time))
+static void CachePrizeDraw(uint32_t epochNum, const uint256 &boundaryHash, const CLuckyPrizeDraw &draw)
+{
+    LOCK(cs_prizeDrawCache);
+    if (prizeDrawCache.size() >= 16)
+        prizeDrawCache.clear();
+    prizeDrawCache[std::make_pair(epochNum, boundaryHash)] = std::make_pair(draw, GetTime());
+}
+
 // The Luckynode Draw for one epoch (doc 06 §6.7): the winner over the
 // `ln-` identity namespace and the epoch budget, both fixed at the
 // boundary from the boundary's parent state. `pindexPrev` is the parent
@@ -3996,6 +4009,21 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
         boundaryParent = boundaryParent->pprev;
     if (!boundaryParent)
         return draw;
+
+    // Per-epoch draw cache (see CachePrizeDraw above): the result is
+    // fixed for (epoch, boundaryParent) — the budget/seed walks use
+    // pprev data and entrants resolve at the fixed boundary height.
+    // Valid draws are immutable per key (a branch change means a new
+    // boundaryParent hash, hence a new key). Invalid (empty-entrant)
+    // draws are cached only briefly: a heartbeat may confirm mid-epoch
+    // and make a later computation valid.
+    uint256 boundaryHash = boundaryParent->GetBlockHash();
+    {
+        LOCK(cs_prizeDrawCache);
+        auto it = prizeDrawCache.find(std::make_pair(epochNum, boundaryHash));
+        if (it != prizeDrawCache.end() && (it->second.first.valid || GetTime() - it->second.second < 120))
+            return it->second.first;
+    }
 
     // Seed: pre-committed a full epoch ahead — the epoch-start block
     // hash of the PREVIOUS epoch plus this epoch's boundary height
@@ -4061,15 +4089,25 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
             continue;
         if (ident.primaryAddresses.empty())
             continue;
-        // Tenure: tiers on wall time since first registration.
+        // Tenure: tiers on wall time since first registration. The
+        // first-registration time is walked back from the boundary
+        // parent along pprev — the chain being validated — never via
+        // chainActive, which may point at a competing branch during a
+        // reorg and would mix branches into the weights.
         uint32_t firstHeight = 0;
         CIdentity firstIdent = CIdentity::LookupFirstIdentity(identID, &firstHeight);
         if (!firstIdent.IsValid() || firstHeight == 0 || firstHeight > boundary)
             continue;
-        CBlockIndex *firstBlock = chainActive[firstHeight];
-        if (!firstBlock)
-            continue;
-        int64_t tenureSecs = (int64_t)boundaryParent->nTime - (int64_t)firstBlock->nTime;
+        int64_t tenureSecs = 0; // base tier unless proven older
+        if (firstHeight < boundary)
+        {
+            CBlockIndex *firstBlock = boundaryParent;
+            while (firstBlock && (uint32_t)firstBlock->GetHeight() > firstHeight)
+                firstBlock = firstBlock->pprev;
+            if (firstBlock && (uint32_t)firstBlock->GetHeight() == firstHeight)
+                tenureSecs = (int64_t)boundaryParent->nTime - (int64_t)firstBlock->nTime;
+            // else: registration not on this branch — base tier.
+        }
         uint64_t weight = tenureSecs >= 90 * 86400 ? 2000 : (tenureSecs >= 30 * 86400 ? 1500 : 1000);
         std::string idHex = identID.GetHex();
         entrants.push_back(std::make_pair(idHex, weight));
@@ -4078,18 +4116,28 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
             EncodeDestination(ident.primaryAddresses[0]));
     }
     if (entrants.empty())
-        return draw; // budget rolls forward; no winner to pay
+    {
+        CachePrizeDraw(epochNum, boundaryHash, draw); // budget rolls forward; no winner to pay
+        return draw;
+    }
 
     std::string winnerHex = lucky_prize::Winner(entrants, seed.begin());
     if (winnerHex.empty())
+    {
+        CachePrizeDraw(epochNum, boundaryHash, draw);
         return draw;
+    }
     auto wit = idScripts.find(winnerHex);
     if (wit == idScripts.end())
+    {
+        CachePrizeDraw(epochNum, boundaryHash, draw);
         return draw;
+    }
     draw.winnerId.SetHex(winnerHex);
     draw.winnerScript = wit->second.first;
     draw.winnerAddress = wit->second.second;
     draw.valid = true;
+    CachePrizeDraw(epochNum, boundaryHash, draw);
     return draw;
 }
 
@@ -5450,8 +5498,21 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                                  REJECT_INVALID, "bad-prize-claim");
             CLuckyPrizeDraw prizeDraw = ComputeLuckyPrizeDraw(epochNum, pindex->pprev);
             if (!prizeDraw.valid)
-                return state.DoS(100, error("ConnectBlock(): prize claim with no valid draw"),
-                                 REJECT_INVALID, "bad-prize-claim");
+            {
+                // No draw is visible from local state: either the epoch
+                // genuinely has no entrants, or our draw inputs are stale
+                // or divergent (side-branch validation mid-reorg, missing
+                // identity data, stale index) — indistinguishable locally.
+                // Reject WITHOUT caching invalidity and WITHOUT banning
+                // the peer (DoS 0 + corruption-possible), so the node
+                // heals automatically once its view converges instead of
+                // forking permanently. Genuinely-invalid blocks only cost
+                // a brief cached rescan per re-announcement.
+                LogPrintf("LUCKY-PRIZE-STALE-DRAW: height %d epoch %u: claim present but no locally-valid draw; gentle reject (invalidity not cached, peer not banned)\n",
+                    pindex->GetHeight(), epochNum);
+                return state.DoS(0, error("ConnectBlock(): prize claim with no valid draw (local draw view may be stale)"),
+                                 REJECT_INVALID, "bad-prize-claim", true);
+            }
             // Credit-once per epoch: claims so far in this epoch.
             uint64_t claimedSoFar = 0;
             for (CBlockIndex *pwalk = pindex->pprev;
@@ -5475,8 +5536,19 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 if (out.scriptPubKey == prizeDraw.winnerScript && out.nValue > 0)
                     toWinner += out.nValue;
             if (toWinner != claimedPrize)
-                return state.DoS(100, error("ConnectBlock(): prize claim not paid to the draw winner"),
-                                 REJECT_INVALID, "bad-prize-claim");
+            {
+                // A winner mismatch can also mean our entrant set differs
+                // from the builder's (reorg divergence, stale data) rather
+                // than a genuinely misdirected claim. Same gentle path as
+                // above: no cached invalidity, no peer ban. Budget-excess
+                // stays a hard reject (the budget is branch-local and
+                // deterministic, so excess is genuinely invalid).
+                LogPrintf("LUCKY-PRIZE-STALE-DRAW: height %d epoch %u: claim %lld != to-winner %lld for %s; gentle reject\n",
+                    pindex->GetHeight(), epochNum, (long long)claimedPrize, (long long)toWinner,
+                    prizeDraw.winnerAddress.c_str());
+                return state.DoS(0, error("ConnectBlock(): prize claim not paid to the locally-computed draw winner (local draw view may be stale)"),
+                                 REJECT_INVALID, "bad-prize-claim", true);
+            }
             nativeBlockReward += claimedPrize;
             luckyPrizeDebit = (uint64_t)claimedPrize;
             luckyPrizeClaimEpoch = epochNum;
