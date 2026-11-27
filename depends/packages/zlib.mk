@@ -1,6 +1,9 @@
 package=zlib
 $(package)_version=1.3.2
-$(package)_download_path=https://www.zlib.net/
+# zlib.net stopped serving release tarballs for pinned/old versions
+# (404 since 2026-11), which broke every clean-tree depends build. The
+# GitHub release assets are immutable and carry the same pinned hash.
+$(package)_download_path=https://github.com/madler/zlib/releases/download/v1.3.2/
 $(package)_file_name=$(package)-$($(package)_version).tar.xz
 $(package)_sha256_hash=d7a0654783a4da529d1bb793b7ad9c3318020af77667bcae35f95d0e42a792f3
 

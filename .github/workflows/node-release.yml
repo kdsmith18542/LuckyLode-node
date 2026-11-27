@@ -1,8 +1,8 @@
 # Release builds for the Lucky Lode node (free-tier CI only).
 #
-# Builds luckyd + verus CLI from this branch with the depends tree, runs
-# the EmberHash KAT gates, and uploads stripped release artifacts that the
-# VPS boxes download and run (VPS machines never compile anything).
+# Builds luckyd + lucky CLI from this branch with the depends tree, runs
+# the LuckyHash KAT gates, and uploads stripped release artifacts that
+# the VPS boxes download and run (VPS machines never compile anything).
 #
 # Triggers: manual dispatch, or pushing a v* tag. Actions must be enabled
 # on the fork for this to run; until then it is staged, not live.
@@ -63,15 +63,15 @@ jobs:
           make -j"$(nproc)"
           ccache -s || true
 
-      - name: KAT gates (EmberHash + difficulty vs Rust reference)
-        run: src/crypto/ember_kat.sh
+      - name: KAT gates (LuckyHash + difficulty + game money + PoS)
+        run: src/crypto/lucky_kat.sh
 
       - name: strip + package
         run: |
           mkdir -p dist
           cp src/luckyd dist/
-          [ -f src/verus ] && cp src/verus dist/ || true
-          [ -f src/verus-tx ] && cp src/verus-tx dist/ || true
+          [ -f src/lucky ] && cp src/lucky dist/ || true
+          [ -f src/lucky-tx ] && cp src/lucky-tx dist/ || true
           strip dist/* || true
           TAG="${{ github.ref_name }}"
           if [ -z "$TAG" ]; then TAG="manual"; fi

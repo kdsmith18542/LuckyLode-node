@@ -1,9 +1,9 @@
 # Consensus gates for the Lucky Lode node fork.
 #
-# kat-gate (every push/PR): standalone compile + run of all seven KAT
-# binaries (LuckyHash, difficulty, jackpot money, Lucky Pot money, draw
-# trigger, seed-fund money, PoS stake kernel)
-# trigger) via src/crypto/lucky_kat.sh — no autotools, ~4 s. The frozen
+# kat-gate (every push/PR): standalone compile + run of all eight KAT
+# binaries (LuckyHash, difficulty, jackpot money, Lucky Pot money,
+# Prize Fund money, draw trigger, seed-fund money, PoS stake kernel)
+# via src/crypto/lucky_kat.sh — no autotools, ~4 s. The frozen
 # vectors are the consensus contract (doc 05 §5.7); the x86_64/aarch64
 # matrix IS the cross-arch determinism gate (byte-identical vectors or
 # the job fails).
@@ -11,7 +11,11 @@
 # build (weekly + on-demand): clean-tree full node build on fresh
 # runner infra, catching dep drift / missing-file / fresh-clone rot
 # that a single long-lived dev box cannot see. Not run per-push —
-# it costs ~45 min.
+# it costs ~45 min. The weekly run also executes the draw-assembly
+# regtest suite (qa/draw_assembly_test.sh): the full consensus draw
+# path (identity enumeration, liveness/tenure, claims, credit-once,
+# reorg conservation, revocation, collision) that header KATs cannot
+# reach.
 name: consensus-gates
 on:
   push:
@@ -34,18 +38,18 @@ jobs:
             arch: aarch64
     steps:
       - uses: actions/checkout@v4
-      - name: toolchain + libsodium headers
+      - name: toolchain + libsodium/boost headers
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y g++ gcc libsodium-dev pkg-config
-      - name: run all six KAT gates
+          sudo apt-get install -y g++ gcc libsodium-dev libboost-all-dev pkg-config
+      - name: run all eight KAT gates
         run: sh src/crypto/lucky_kat.sh
 
   build:
     name: clean full-node build (x86_64)
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: build deps (upstream node-release.yml's proven list)
@@ -59,3 +63,7 @@ jobs:
         run: ./zcutil/build.sh -j"$(nproc)"
       - name: "smoke: the binary answers --version"
         run: ./src/luckyd --version
+      - name: proving params (a regtest node refuses to start without them)
+        run: ./zcutil/fetch-params.sh
+      - name: draw-assembly regtest suite (coinbase claims, draws, reorg)
+        run: qa/draw_assembly_test.sh ./src/luckyd ./src/lucky
