@@ -7,8 +7,17 @@
 namespace ember
 {
 
+static arith_uint256 g_powLimitOverride;
+
+void SetPowLimitOverride(const arith_uint256 &v)
+{
+    g_powLimitOverride = v;
+}
+
 arith_uint256 PowLimit()
 {
+    if (g_powLimitOverride != 0)
+        return g_powLimitOverride;
     // Compact 0x1f00ffff expansion: BE bytes 00 00 ff ff 00 ... 00.
     uint256 v;
     v.SetNull();

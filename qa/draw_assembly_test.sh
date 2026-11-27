@@ -32,13 +32,13 @@
 # Env: DRAW_EPOCH (default 6), DRAW_SCALE (era scale, default 10000),
 #      DRAW_KEEPDIR=1 to keep the datadir on success (else only on failure).
 # Exit 0 on PASS, 1 on FAIL. Weekly CI runs this after the full build;
-# per-push KATs stay fast. ~50-70 CPU-mined blocks (~1-2 h on a small
-# runner; the regtest target is 1/65536 per hash). Two timeouts matter:
-# the CLI's default 900 s is exceeded by a multi-block call, and
-# -rpcclienttimeout=0 does NOT disable it in this libevent build (it
-# fires around 50 s) — use an explicit 3600. The node's server-side
-# -rpcservertimeout (default 30 s) closes long generate connections too;
-# start_node raises both.
+# per-push KATs stay fast. The suite starts the node with a regtest-only
+# POW-limit override (-lucky-pow-limit) so its ~50 blocks take seconds
+# instead of the frozen 1/65536 target's minutes each. The override is
+# hard-gated to -regtest in init.cpp; production chains and the KATs keep
+# the frozen constant. Two RPC timeouts still matter: the CLI's default
+# 900 s (a multi-block call can exceed it) and the node's server-side
+# -rpcservertimeout (default 30 s); start_node raises both.
 set -u
 
 LUCKYD_BIN="${1:-./src/luckyd}"
@@ -49,11 +49,22 @@ RPCPORT=12101
 PPORT=12100
 D="$(mktemp -d "${TMPDIR:-/tmp}/draw-asm.XXXXXX")"
 PASS=1
+# A controlled conf: the node writes its own LUCKYLODE.conf on first start
+# with the default rpcport, which then BEATS the CLI -rpcport on restart.
+# Passing -conf keeps every start on our ports/credentials.
+CONF="$D/lucky.conf"
+cat > "$CONF" <<EOF
+rpcuser=u
+rpcpassword=p
+rpcport=$RPCPORT
+port=$PPORT
+server=1
+EOF
 
 log() { echo "[draw-asm] $*"; }
 die() { echo "[draw-asm] FAIL: $*" >&2; PASS=0; }
 
-cli() { "$LUCKY_BIN" -regtest -datadir="$D" -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -rpcclienttimeout=3600 "$@"; }
+cli() { "$LUCKY_BIN" -regtest -datadir="$D" -conf="$CONF" -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -rpcclienttimeout=3600 "$@"; }
 py() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 height() { cli getblockcount; }
 # Tip-relative chain reads (tip == last mined block at every call site).
@@ -74,7 +85,7 @@ print(found)"
 }
 
 cleanup() {
-    timeout 15 "$LUCKY_BIN" -regtest -datadir="$D" -rpcuser=u -rpcpassword=p \
+    timeout 15 "$LUCKY_BIN" -regtest -datadir="$D" -conf="$CONF" -rpcuser=u -rpcpassword=p \
         -rpcport=$RPCPORT -rpcclienttimeout=10 stop >/dev/null 2>&1 || true
     sleep 2
     if [ "$PASS" = "1" ] && [ "${DRAW_KEEPDIR:-0}" != "1" ]; then
@@ -89,12 +100,14 @@ trap cleanup EXIT INT TERM
 [ -x "$LUCKYD_BIN" ] || { die "luckyd not executable: $LUCKYD_BIN"; exit 1; }
 
 start_node() { # start_node [extra flags...]
-    "$LUCKYD_BIN" -regtest -ac_algo=luckyhash -datadir="$D" \
+    "$LUCKYD_BIN" -regtest -ac_algo=luckyhash -datadir="$D" -conf="$CONF" \
         -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -port=$PPORT \
-        -listen=0 -dnsseed=0 -daemon -rpcservertimeout=3600 \
+        -listen=0 -dnsseed=0 -maxconnections=0 -daemon -rpcservertimeout=3600 \
         -lucky-prize-epoch="$DRAW_EPOCH" -lucky-era-scale="$DRAW_SCALE" \
-        -lucky-coinbase-maturity=2 "$@" >/dev/null 2>&1 || die "node failed to start"
-    for i in $(seq 1 60); do
+        -lucky-coinbase-maturity=2 \
+        -lucky-pow-limit=7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff \
+        "$@" >/dev/null 2>&1 || die "node failed to start"
+    for i in $(seq 1 90); do
         height >/dev/null 2>&1 && break
         sleep 2
     done
@@ -106,19 +119,36 @@ start_node
 
 # --- 1. fund -------------------------------------------------------------
 log "funding via generate"
-# Fund in single-block calls: each returns in ~100 s, so progress is
-# visible and no client RPC timeout is in play (the CLI timeout is 0 now,
-# but one long call also gives CI no heartbeat).
-for i in $(seq 1 10); do
+# Fund in single-block calls: with the regtest target override these are
+# quick; two identity registrations (draw identity + recovery identity)
+# need ~205 LKYL at the frozen 100 LKYL registration cost.
+for i in $(seq 1 20); do
     cli generate 1 >/dev/null || die "generate failed"
 done
 BAL="$(cli getbalance)"
 log "balance: $BAL (height $(height))"
-python3 -c "import sys; sys.exit(0 if float('$BAL') >= 105 else 1)" || die "balance $BAL < 105, registration unaffordable"
+python3 -c "import sys; sys.exit(0 if float('$BAL') >= 205 else 1)" || die "balance $BAL < 205, registrations unaffordable"
 
 CONTROL="$(cli getnewaddress)"
 WINNER="$(cli getnewaddress)"
 log "control=$CONTROL winner=$WINNER"
+
+# A recovery identity (not in the ln- namespace, so not a draw entrant)
+# is required: an identity cannot be revoked while it is its own recovery
+# authority, and the draw's revoked filter needs a revocable identity.
+log "recovery identity"
+REC_COMMIT="$(cli registernamecommitment recovery-test "$CONTROL")" || die "recovery commit failed"
+echo "$REC_COMMIT" | python3 -c "
+import sys,json
+c = json.load(sys.stdin)
+reg = {'txid': c['txid'], 'namereservation': c['namereservation'],
+       'identity': {'name': 'recovery-test', 'primaryaddresses': ['$CONTROL']}}
+print(json.dumps(reg))" > "$D/recovery.json"
+cli generate 1 >/dev/null || die "recovery commit-confirm failed"
+cli registeridentity "$(cat "$D/recovery.json")" >/dev/null || die "recovery register failed"
+cli generate 1 >/dev/null || die "recovery register-confirm failed"
+REC_ID="$(cli getidentity 'recovery-test.LUCKYLODE@' | py "d['identity']['identityaddress']")" || die "recovery getidentity failed"
+log "recovery-test = $REC_ID"
 
 # --- 2. commit -> register -----------------------------------------------
 log "name commitment"
@@ -127,7 +157,8 @@ echo "$COMMIT_JSON" | python3 -c "
 import sys,json
 c = json.load(sys.stdin)
 reg = {'txid': c['txid'], 'namereservation': c['namereservation'],
-       'identity': {'name': 'ln-drawtest', 'primaryaddresses': ['$WINNER']}}
+       'identity': {'name': 'ln-drawtest', 'primaryaddresses': ['$WINNER'],
+                    'recoveryauthority': '$REC_ID'}}
 print(json.dumps(reg))" > "$D/register.json"
 cli generate 1 >/dev/null || die "commit-confirm generate failed"
 log "identity registration"
@@ -239,9 +270,10 @@ done
 log "revocation holds across two full epochs"
 
 # --- 9. collision: winner script == miner payout ------------------------------
-# Register an identity whose primary WILL BE the miner payout, then restart
-# the node with -mineraddress pointing at it (generate uses a fresh wallet
-# key per call, so the payout is only predictable via -mineraddress).
+# Register an identity whose primary will be the internal miner's payout,
+# then restart with -mineraddress pointing at it. `generate` pays a fresh
+# wallet key per call and ignores -mineraddress, so this phase must use
+# the -gen internal miner (the builder that has the collision rule).
 # The builder must skip the claim and the block must still be accepted.
 COLL_PRIM="$(cli getnewaddress)"
 COLL_CTL="$(cli getnewaddress)"
@@ -257,23 +289,28 @@ cli generate 1 >/dev/null || die "collide-commit confirm failed"
 cli registeridentity "$(cat "$D/collide.json")" >/dev/null || die "collide register failed"
 cli generate 1 >/dev/null || die "collide-register confirm failed"
 COLL_CONF_H="$(height)"
-log "ln-collide registered/confirmed at h$COLL_CONF_H; restarting with -mineraddress"
+log "ln-collide registered/confirmed at h$COLL_CONF_H; restarting the internal miner"
 cli stop >/dev/null 2>&1 || die "stop for mineraddress restart failed"
-sleep 3
-start_node -mineraddress="$COLL_PRIM" -minetolocalwallet=0
-COLL_EPOCH=$(( COLL_CONF_H / DRAW_EPOCH + 1 ))
-log "mining into collision epoch $COLL_EPOCH (expect acceptance WITHOUT claim)"
-PAST_BOUNDARY=0
-for i in $(seq 1 $(( DRAW_EPOCH + 6 ))); do
-    CH="$(cli generate 1 | py "d[0]")" || die "generate failed during collision phase"
-    CHH="$(cli getblock "$CH" 1 | py "d['height']")"
-    if [ "$(( CHH / DRAW_EPOCH ))" -ge "$COLL_EPOCH" ]; then
-        PAST_BOUNDARY=1
-        [ "$(tip_claim_epoch)" = "0" ] || die "collision epoch claimed at h$CHH (builder skipped nothing)"
-    fi
+# CLI stop returns before the daemon releases the datadir; a new start
+# inside that window fails to lock and -daemon still reports success.
+for i in $(seq 1 30); do
+    height >/dev/null 2>&1 || break
+    sleep 1
 done
-[ "$PAST_BOUNDARY" = "1" ] || die "never reached the collision epoch"
-log "collision holds (blocks accepted, no claim)"
+sleep 1
+start_node -gen=1 -genproclimit=1 -mineraddress="$COLL_PRIM" -minetolocalwallet=0
+COLL_EPOCH=$(( COLL_CONF_H / DRAW_EPOCH + 1 ))
+COLL_BOUNDARY=$(( COLL_EPOCH * DRAW_EPOCH ))
+log "mining with -mineraddress into collision epoch $COLL_EPOCH (boundary h$COLL_BOUNDARY)"
+for i in $(seq 1 120); do
+    [ "$(height)" -ge $(( COLL_BOUNDARY + 1 )) ] && break
+    sleep 1
+done
+[ "$(height)" -ge $(( COLL_BOUNDARY + 1 )) ] || die "internal miner never reached the collision boundary"
+BOUNDARY_HASH="$(cli getblockhash "$COLL_BOUNDARY")" || die "getblockhash failed"
+[ -n "$(coinbase_pays "$BOUNDARY_HASH" "$COLL_PRIM")" ] && die "claim landed on the collision boundary (builder skipped nothing)"
+[ "$(cli getjackpotinfo | py "d.get('prizeclaimepoch', 0)")" = "0" ] || die "collision boundary claimed (prize marker set)"
+log "collision holds (block accepted, no claim)"
 
 if [ "$PASS" = "1" ]; then log "ALL DRAW-ASSEMBLY CHECKS PASSED"; else log "FAILURES PRESENT"; fi
 exit $(( 1 - PASS ))

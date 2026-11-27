@@ -36,6 +36,14 @@ namespace ember
     arith_uint256 PowLimit();
 
     /**
+     * Regtest-only target override (qa/draw_assembly_test.sh): replaces
+     * the frozen POW_LIMIT so a consensus-path integration suite can mine
+     * dozens of blocks in minutes. Never called on mainnet/testnet; the
+     * KATs and production paths see the frozen constant.
+     */
+    void SetPowLimitOverride(const arith_uint256 &v);
+
+    /**
      * LWMA next target (doc 05 §5.3). `targets` oldest→newest (must be
      * LWMA_N), `times` unix seconds (must be LWMA_N+1; times[0] parents the
      * first block). Returns false on wrong lengths only.

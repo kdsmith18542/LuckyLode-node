@@ -9,6 +9,7 @@
 
 #include "init.h"
 #include "crypto/common.h"
+#include "crypto/lucky_difficulty.h"
 #include "primitives/block.h"
 #include "addrman.h"
 #include "amount.h"
@@ -890,6 +891,25 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             SelectParams(CBaseChainParams::TESTNET);
         else
             SelectParams(CBaseChainParams::MAIN);
+    }
+
+    // Regtest-only LuckyHash target override for qa/draw_assembly_test.sh:
+    // the consensus draw path needs dozens of blocks, and the frozen
+    // POW_LIMIT makes each one a ~5-minute CPU grind. Hard-gated to
+    // -regtest + an explicit flag; mainnet/testnet and the KATs keep the
+    // frozen constant (PowLimit() is unchanged when no override is set).
+    if (IsArgSet("-regtest") && IsArgSet("-lucky-pow-limit"))
+    {
+        uint256 customLimit = uint256S(GetArg("-lucky-pow-limit", ""));
+        if (!customLimit.IsNull())
+        {
+            ember::SetPowLimitOverride(UintToArith256(customLimit));
+            LogPrintf("regtest: LuckyHash POW limit overridden to %s\n", customLimit.GetHex());
+        }
+        else
+        {
+            LogPrintf("warning: -lucky-pow-limit is not a valid 256-bit hex target; keeping the frozen POW_LIMIT\n");
+        }
     }
 
     // ********************************************************* Step 2: parameter interactions
