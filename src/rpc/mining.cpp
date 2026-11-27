@@ -1020,7 +1020,7 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
     }
 
     // cache the last block or copy of last
-    ConnectedChains.SetLastBlock(*pblock, Mining_height);
+    ConnectedChains.SetLastBlock(*pblock, Mining_height, false); // GBT serves claim-free templates; claims ride advisories
 
     UniValue aCaps(UniValue::VARR); aCaps.push_back("proposal");
 

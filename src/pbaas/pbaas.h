@@ -982,6 +982,7 @@ protected:
 public:
     uint32_t lastBlockHeight;
     CBlock lastBlock;
+    bool lastBlockLuckyClaims;
     std::map<uint160, CPBaaSMergeMinedChainData> mergeMinedChains;
     std::multimap<arith_uint256, CPBaaSMergeMinedChainData *> mergeMinedTargets;
 
@@ -1021,6 +1022,7 @@ public:
         currencyDefCache(3000, 0.1F, false),
         currencyStateCache(1000, 0.1F, false),
         lastBlockHeight(0),
+        lastBlockLuckyClaims(false),
         readyToStart(false),
         earnedNotarizationHeight(0),
         earnedNotarizationIndex(0),
@@ -1060,9 +1062,12 @@ public:
     // send new imports from this chain to the specified chain, which generally will be the notary chain
     void ProcessLocalImports();
 
-    // return the last block if one is cached
-    bool GetLastBlock(CBlock &block, uint32_t height);
-    void SetLastBlock(CBlock &block, uint32_t height);
+    // return the last block if one is cached. The cache is keyed by
+    // claim-awareness too: -gen builds claim-aware templates while GBT
+    // serves claim-free ones, and sharing the slot silently forfeited
+    // claims (or served claims to GBT consumers).
+    bool GetLastBlock(CBlock &block, uint32_t height, bool fLuckyClaims);
+    void SetLastBlock(CBlock &block, uint32_t height, bool fLuckyClaims);
     bool AddMergedBlock(CPBaaSMergeMinedChainData &blkData);
     bool RemoveMergedBlock(uint160 chainID);
     bool GetChainInfo(uint160 chainID, CRPCChainData &rpcChainData);

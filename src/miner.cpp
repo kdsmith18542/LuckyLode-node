@@ -3852,10 +3852,16 @@ CBlockTemplate* CreateNewBlock(const CChainParams& chainparams, const std::vecto
                 pindexPrev->nJackpotReserve, parentPot,
                 (uint64_t)GetBlockSubsidy((int)nHeight, chainparams.GetConsensus()),
                 (uint64_t)rewardFees, draws, LuckyPotDroughtLimit());
+            // Push only nonzero legs: a zero-value output is dead weight
+            // in the coinbase and (below) could spuriously trip the
+            // prize-collision skip by script match alone. Validation
+            // attributes by totals, so omitting a zero leg is exact.
             if (lp.jackpot_bonus || lp.pot_splash)
             {
-                coinbaseTx.vout.push_back(CTxOut((CAmount)lp.jackpot_bonus, minerOutputs[0].scriptPubKey));
-                coinbaseTx.vout.push_back(CTxOut((CAmount)lp.pot_splash, minerOutputs[0].scriptPubKey));
+                if (lp.jackpot_bonus)
+                    coinbaseTx.vout.push_back(CTxOut((CAmount)lp.jackpot_bonus, minerOutputs[0].scriptPubKey));
+                if (lp.pot_splash)
+                    coinbaseTx.vout.push_back(CTxOut((CAmount)lp.pot_splash, minerOutputs[0].scriptPubKey));
                 LogPrintf("%s: internal miner claim at height %d: jackpot %lu, pot splash %lu\n",
                     __func__, nHeight, (unsigned long)lp.jackpot_bonus, (unsigned long)lp.pot_splash);
             }
@@ -3893,7 +3899,11 @@ CBlockTemplate* CreateNewBlock(const CChainParams& chainparams, const std::vecto
                         bool winnerAlreadyPaid = false;
                         for (const CTxOut &out : coinbaseTx.vout)
                         {
-                            if (out.scriptPubKey == prizeDraw.winnerScript)
+                            // Value guard: only a positive output counts —
+                            // a zero-value output on the winner's script
+                            // must not swallow a valid claim (validation
+                            // sums positive outputs only, same rule).
+                            if (out.scriptPubKey == prizeDraw.winnerScript && out.nValue > 0)
                             {
                                 winnerAlreadyPaid = true;
                                 break;
@@ -4083,6 +4093,19 @@ CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, int32_t nHeight, 
     }
     return CreateNewBlock(Params(), scriptPubKey, isStake, useNonce, fLuckyClaims);
 }
+
+#ifndef ENABLE_WALLET
+CBlockTemplate* CreateNewBlockWithKey()
+{
+    // Walletless builds mine to -mineraddress only (required at startup
+    // when -gen is set; see init.cpp). Claims stay ON for solo parity.
+    boost::shared_ptr<CReserveScript> coinbaseScript;
+    if (GetArg("-mineraddress", "").empty() ||
+        (GetScriptForMinerAddress(coinbaseScript), !coinbaseScript->reserveScript.size()))
+        return nullptr;
+    return CreateNewBlock(Params(), coinbaseScript->reserveScript, false, uint256(), true);
+}
+#endif
 
 void komodo_broadcast(const CBlock *pblock,int32_t limit)
 {
@@ -4746,7 +4769,7 @@ void static BitcoinMiner_noeq()
                  (!GetArg("-mineraddress", "").empty() && (GetScriptForMinerAddress(tmpScript), tmpScript->reserveScript.size())) ||
                  !GetArg("-miningdistribution", "").empty()) &&
                 pblocktemplate.get() &&
-                ConnectedChains.GetLastBlock(pblocktemplate->block, Mining_height))
+                 ConnectedChains.GetLastBlock(pblocktemplate->block, Mining_height, true))
             {
                 pblock = &pblocktemplate->block;
             }
@@ -4827,7 +4850,7 @@ void static BitcoinMiner_noeq()
             IncrementExtraNonce(pblock, pindexPrev, nExtraNonce, true, &savebits);
 
             // cache the last block or copy of last
-            ConnectedChains.SetLastBlock(*pblock, Mining_height);
+            ConnectedChains.SetLastBlock(*pblock, Mining_height, true); // miner-thread builds are claim-aware
 
             // update PBaaS header
             if (verusSolutionPBaaS)
@@ -4865,7 +4888,7 @@ void static BitcoinMiner_noeq()
                         {
                             ConnectedChains.SetNextBlockTime(nextBlockTime);
                             IncrementExtraNonce(pblock, pindexPrev, nExtraNonce, true, &savebits);
-                            ConnectedChains.SetLastBlock(*pblock, Mining_height);
+                            ConnectedChains.SetLastBlock(*pblock, Mining_height, true); // miner-thread builds are claim-aware
                             params = UniValue(UniValue::VARR);
                             error = UniValue(UniValue::VARR);
                             tryAgain = true;

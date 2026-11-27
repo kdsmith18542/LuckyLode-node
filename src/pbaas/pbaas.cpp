@@ -6224,10 +6224,11 @@ bool CConnectedChains::AddMergedBlock(CPBaaSMergeMinedChainData &blkData)
     return true;
 }
 
-bool CConnectedChains::GetLastBlock(CBlock &block, uint32_t height)
+bool CConnectedChains::GetLastBlock(CBlock &block, uint32_t height, bool fLuckyClaims)
 {
     LOCK(cs_mergemining);
-    if (lastBlockHeight == height && block.nTime == ConnectedChains.GetNextBlockTime(chainActive.LastTip()))
+    if (lastBlockHeight == height && lastBlockLuckyClaims == fLuckyClaims &&
+        block.nTime == ConnectedChains.GetNextBlockTime(chainActive.LastTip()))
     {
         block = lastBlock;
         return true;
@@ -6235,13 +6236,14 @@ bool CConnectedChains::GetLastBlock(CBlock &block, uint32_t height)
     return false;
 }
 
-void CConnectedChains::SetLastBlock(CBlock &block, uint32_t height)
+void CConnectedChains::SetLastBlock(CBlock &block, uint32_t height, bool fLuckyClaims)
 {
     LOCK(cs_mergemining);
-    if (lastBlock.GetHash(lastBlockHeight) != block.GetHash(height))
+    if (lastBlock.GetHash(lastBlockHeight) != block.GetHash(height) || lastBlockLuckyClaims != fLuckyClaims)
     {
         lastBlock = block;
         lastBlockHeight = height;
+        lastBlockLuckyClaims = fLuckyClaims;
     }
 }
 
