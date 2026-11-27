@@ -66,4 +66,6 @@ jobs:
       - name: proving params (a regtest node refuses to start without them)
         run: ./zcutil/fetch-params.sh
       - name: draw-assembly regtest suite (coinbase claims, draws, reorg)
+        env:
+          DRAW_EPOCH: 3
         run: qa/draw_assembly_test.sh ./src/luckyd ./src/lucky

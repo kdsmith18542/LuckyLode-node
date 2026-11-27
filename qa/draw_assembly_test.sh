@@ -32,12 +32,13 @@
 # Env: DRAW_EPOCH (default 6), DRAW_SCALE (era scale, default 10000),
 #      DRAW_KEEPDIR=1 to keep the datadir on success (else only on failure).
 # Exit 0 on PASS, 1 on FAIL. Weekly CI runs this after the full build;
-# per-push KATs stay fast. ~70 CPU-mined blocks (~1.5-2 h on one core;
-# each regtest block is ~100 s at this difficulty — do not add a client
-# RPC timeout: the first draft used the CLI default and a 10-block
-# `generate` call timed out after eight blocks. The node also needs
-# `-rpcservertimeout` raised: the server default is 30 s and closes a
-# long `generate` connection, which looks like a client timeout).
+# per-push KATs stay fast. ~50-70 CPU-mined blocks (~1-2 h on a small
+# runner; the regtest target is 1/65536 per hash). Two timeouts matter:
+# the CLI's default 900 s is exceeded by a multi-block call, and
+# -rpcclienttimeout=0 does NOT disable it in this libevent build (it
+# fires around 50 s) — use an explicit 3600. The node's server-side
+# -rpcservertimeout (default 30 s) closes long generate connections too;
+# start_node raises both.
 set -u
 
 LUCKYD_BIN="${1:-./src/luckyd}"
@@ -52,7 +53,7 @@ PASS=1
 log() { echo "[draw-asm] $*"; }
 die() { echo "[draw-asm] FAIL: $*" >&2; PASS=0; }
 
-cli() { "$LUCKY_BIN" -regtest -datadir="$D" -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -rpcclienttimeout=0 "$@"; }
+cli() { "$LUCKY_BIN" -regtest -datadir="$D" -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -rpcclienttimeout=3600 "$@"; }
 py() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 height() { cli getblockcount; }
 # Tip-relative chain reads (tip == last mined block at every call site).
