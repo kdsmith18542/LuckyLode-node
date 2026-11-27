@@ -31,7 +31,7 @@ jobs:
           sudo apt-get install -y -qq build-essential libtool autotools-dev automake \
             pkg-config bsdmainutils python3 libssl-dev libevent-dev libboost-all-dev \
             libminiupnpc-dev libzmq3-dev libprotobuf-dev protobuf-compiler \
-            libsodium-dev ccache curl git
+            libsodium-dev libcurl4-openssl-dev ccache curl git
 
       - name: ccache
         uses: actions/cache@v4
