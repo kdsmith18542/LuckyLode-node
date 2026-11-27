@@ -511,17 +511,18 @@ public:
         // Lucky Lode testnet DNS seed (2026-10-18): seed.luckylode.cc
         // resolves to the bootstrap node, so a fresh testnet node finds
         // the network without -addnode. The hardcoded fixed seed below
-        // stays as a fallback for name-resolution failures; retire it
-        // when dedicated seed boxes replace the bootstrap node.
+        // stays as a fallback for name-resolution failures. Moved to the
+        // dedicated box on 2026-11-01 (40.160.34.83); the old VPS is
+        // retired and no longer answers P2P on this port.
         {
             SeedSpec6 seed;
             memset(seed.addr, 0, sizeof(seed.addr));
-            seed.addr[10] = 0xff; // IPv4-mapped IPv6: ::ffff:40.160.149.124
+            seed.addr[10] = 0xff; // IPv4-mapped IPv6: ::ffff:40.160.34.83
             seed.addr[11] = 0xff;
             seed.addr[12] = 40;
             seed.addr[13] = 160;
-            seed.addr[14] = 149;
-            seed.addr[15] = 124;
+            seed.addr[14] = 34;
+            seed.addr[15] = 83;
             // Testnet P2P default (19270). This used to pin mainnet's
             // 9270, which only worked while the bootstrap node was
             // configured with -port=9270 and hid a DNS-seed mismatch.
