@@ -4092,8 +4092,14 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
     std::vector<std::pair<std::string, uint64_t>> entrants; // (id hex, weight millis)
     std::map<std::string, std::pair<CScript, std::string>> idScripts; // id hex -> (script, address)
     std::set<uint160> ids;
-    if (pblocktree)
-        pblocktree->ReadAddressIndexHashesByType((unsigned int)CScript::P2ID, ids);
+    if (!pblocktree || !pblocktree->ReadAddressIndexHashesByType((unsigned int)CScript::P2ID, ids))
+    {
+        // No index / index failure: no entrant set, so no claim may be
+        // validated. Do NOT cache (security audit M4/H5) — the next
+        // attempt may succeed after a reindex.
+        LogPrintf("%s: prize draw epoch %u: identity index unavailable\n", __func__, epochNum);
+        return draw;
+    }
     for (const auto &identID : ids)
     {
         uint32_t updatedHeight = 0;

@@ -447,7 +447,12 @@ bool CBlockTreeDB::ReadAddressIndexHashesByType(unsigned int type, std::set<uint
             hashes.insert(keyObj.second.hashBytes);
             pcursor->Next();
         } catch (const std::exception& e) {
-            break;
+            // Fail closed (security audit M4/H5): a partial entrant set
+            // would compute a different winner on this node than on a
+            // healthy one. The caller must not cache or validate claims
+            // against a failed scan.
+            LogPrintf("%s: address-index scan failed: %s\n", __func__, e.what());
+            return false;
         }
     }
 
