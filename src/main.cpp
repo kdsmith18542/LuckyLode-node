@@ -4092,13 +4092,44 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
     std::vector<std::pair<std::string, uint64_t>> entrants; // (id hex, weight millis)
     std::map<std::string, std::pair<CScript, std::string>> idScripts; // id hex -> (script, address)
     std::set<uint160> ids;
-    if (!pblocktree || !pblocktree->ReadAddressIndexHashesByType((unsigned int)CScript::P2ID, ids))
+    // Branch-local entrant enumeration (security audit H5/M5): the
+    // address index is a union across reorgs and is attacker-inflatable
+    // with cheap pay-to-identity outputs, so scan the validated branch's
+    // trailing epoch instead. A live ln- identity necessarily has an
+    // identity output in that window (registration, update or heartbeat).
+    static const size_t MAX_PRIZE_ENTRANTS = 10000;
     {
-        // No index / index failure: no entrant set, so no claim may be
-        // validated. Do NOT cache (security audit M4/H5) — the next
-        // attempt may succeed after a reindex.
-        LogPrintf("%s: prize draw epoch %u: identity index unavailable\n", __func__, epochNum);
-        return draw;
+        CBlockIndex *pscan = boundaryParent;
+        for (uint32_t i = 0; i < epochLen && pscan; i++, pscan = pscan->pprev)
+        {
+            CBlock block;
+            if (!ReadBlockFromDisk(block, pscan, Params().GetConsensus()))
+            {
+                // A block on the branch being validated must be readable;
+                // fail closed and do NOT cache (a retry may succeed).
+                LogPrintf("%s: prize draw epoch %u: cannot read block %d\n",
+                          __func__, epochNum, pscan->GetHeight());
+                return draw;
+            }
+            for (const auto &tx : block.vtx)
+            {
+                for (const auto &txout : tx.vout)
+                {
+                    CTxDestination dest;
+                    if (ExtractDestination(txout.scriptPubKey, dest) &&
+                        dest.type() == typeid(CIdentityID))
+                    {
+                        ids.insert(boost::get<CIdentityID>(dest));
+                        if (ids.size() > MAX_PRIZE_ENTRANTS)
+                        {
+                            LogPrintf("%s: prize draw epoch %u: entrant cap reached (%u)\n",
+                                      __func__, epochNum, (unsigned)MAX_PRIZE_ENTRANTS);
+                            return draw;
+                        }
+                    }
+                }
+            }
+        }
     }
     for (const auto &identID : ids)
     {
