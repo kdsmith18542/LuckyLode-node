@@ -33,6 +33,14 @@ static const uint64_t PRIZE_SEED = 100000000000ULL;
 static const uint64_t PRIZE_SLICE_BPS = 1000;
 static const uint64_t PRIZE_SLICE_DENOM = 10000;
 
+// Balance-aware budget (rev 1.4, 2026-11-28): the accumulated fund
+// pays out a fixed slice of its own balance each epoch, so the fund
+// stabilizes at ~45 epochs of inflow instead of growing without bound
+// (the trailing-inflow slice alone retained 90% forever). 200 = 2% per
+// epoch; the equilibrium buffer is (100% - 10%) / 2% = 45 epochs.
+static const uint64_t PRIZE_BALANCE_BPS = 200;
+static const uint64_t PRIZE_BALANCE_DENOM = 10000;
+
 // Seed release: the genesis seed pays out as a fixed per-epoch release
 // (seed / 1000 = 1 LKYL per epoch at the 1,000 LKYL seed — the fund's
 // front-load, draining over ~1,000 epochs). Without it a pure
@@ -71,11 +79,26 @@ inline uint64_t SeedRelease(uint64_t seed)
 /// release, capped at the fund balance (a draw may only spend what the
 /// fund holds). Zero inflow still pays the seed release — the fund's
 /// front-load — while organic inflow scales the budget with hashrate.
+/// Legacy (pre-activation) formula; kept for old blocks/replays.
 inline uint64_t Budget(uint64_t inflow, uint64_t balance, uint64_t slice_bps, uint64_t seed)
 {
     __uint128_t slice = (__uint128_t)inflow * (__uint128_t)slice_bps / (__uint128_t)PRIZE_SLICE_DENOM;
     uint64_t budget = (uint64_t)slice + SeedRelease(seed);
     return budget > balance ? balance : budget;
+}
+
+/// Balance-aware draw budget (rev 1.4): the trailing-inflow slice, the
+/// seed release, plus a slice of the accumulated balance, capped at the
+/// balance. The balance term pays out the retained inflow and stabilizes
+/// the fund at approximately (1 - slice_bps/10000) / (balance_bps/10000)
+/// epochs of inflow (2% balance => 45 epochs at the 10% inflow slice).
+inline uint64_t BudgetWithBalance(uint64_t inflow, uint64_t balance, uint64_t slice_bps,
+                                  uint64_t seed, uint64_t balance_bps)
+{
+    __uint128_t slice = (__uint128_t)inflow * (__uint128_t)slice_bps / (__uint128_t)PRIZE_SLICE_DENOM;
+    __uint128_t balanceSlice = (__uint128_t)balance * (__uint128_t)balance_bps / (__uint128_t)PRIZE_BALANCE_DENOM;
+    __uint128_t budget = slice + balanceSlice + SeedRelease(seed);
+    return budget > (__uint128_t)balance ? balance : (uint64_t)budget;
 }
 
 /// Deterministic tenure-weighted winner over the entrant set:

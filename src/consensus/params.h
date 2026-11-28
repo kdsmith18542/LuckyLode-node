@@ -137,6 +137,11 @@ struct Params {
     // relaxed consecutive-PoS cap). Pre-activation heights use the legacy
     // single-attempt rule, so old blocks keep validating.
     int nStakeRetryActivationHeight;
+    // Prize Draw balance-aware budget (rev 1.4, doc 06 §6.7.3): first
+    // epoch boundary at which the 2%-of-balance term applies. Heights
+    // below use the legacy inflow-only formula so old claims/replays
+    // stay valid.
+    int nPrizeBalanceBudgetActivationHeight;
 
     /* applied to all block times */
     int64_t nMaxFutureBlockTime;

@@ -4058,7 +4058,21 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
             balanceThen = pthen->nPrizeReserve;
     }
     uint64_t inflow = lucky_prize::TrailingInflow(boundaryParent->nPrizeReserve, balanceThen, claimsInWindow);
-    draw.budget = lucky_prize::Budget(inflow, boundaryParent->nPrizeReserve, lucky_prize::PRIZE_SLICE_BPS, lucky_prize::PRIZE_SEED);
+    // Rev 1.4: balance-aware budget from the activation boundary; below
+    // it the legacy inflow-only formula keeps old claims replayable.
+    if (boundary >= (uint32_t)Params().GetConsensus().nPrizeBalanceBudgetActivationHeight)
+    {
+        draw.budget = lucky_prize::BudgetWithBalance(inflow, boundaryParent->nPrizeReserve,
+                                                     lucky_prize::PRIZE_SLICE_BPS,
+                                                     lucky_prize::PRIZE_SEED,
+                                                     lucky_prize::PRIZE_BALANCE_BPS);
+    }
+    else
+    {
+        draw.budget = lucky_prize::Budget(inflow, boundaryParent->nPrizeReserve,
+                                          lucky_prize::PRIZE_SLICE_BPS,
+                                          lucky_prize::PRIZE_SEED);
+    }
 
     // Entrants: the `ln-` top-level identity namespace — registration
     // is an identity name; liveness = an identity update inside the

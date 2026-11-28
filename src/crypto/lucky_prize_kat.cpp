@@ -18,6 +18,7 @@ int main()
     // Seed + slice are the frozen spec constants (doc 06 §6.7).
     CHECK(PRIZE_SEED == 100000000000ULL);
     CHECK(PRIZE_SLICE_BPS == 1000);
+    CHECK(PRIZE_BALANCE_BPS == 200);
 
     // Credit: saturating accumulation.
     CHECK(Credit(0, 0) == 0);
@@ -41,6 +42,14 @@ int main()
     CHECK(Budget(100, 5, PRIZE_SLICE_BPS, PRIZE_SEED) == 5);   // capped at balance
     // Draw 51 live vector (v1 shape, seed 0): inflow 2,952,381 -> floor 10%.
     CHECK(Budget(2952381, 2952381, PRIZE_SLICE_BPS, 0) == 295238);
+
+    // Rev 1.4 balance-aware budget: 10% inflow + 2% balance + seed
+    // release, capped at the balance. Byte-identical vectors in the
+    // Rust mirror (`budget_with_balance_matches_the_cpp_kat`).
+    CHECK(BudgetWithBalance(0, PRIZE_SEED, PRIZE_SLICE_BPS, PRIZE_SEED, PRIZE_BALANCE_BPS) == 2100000000ULL);
+    CHECK(BudgetWithBalance(1000, PRIZE_SEED, PRIZE_SLICE_BPS, PRIZE_SEED, PRIZE_BALANCE_BPS) == 2100000100ULL);
+    CHECK(BudgetWithBalance(100, 5, PRIZE_SLICE_BPS, PRIZE_SEED, PRIZE_BALANCE_BPS) == 5ULL);
+    CHECK(BudgetWithBalance(2952381, 2952381, PRIZE_SLICE_BPS, 0, PRIZE_BALANCE_BPS) == 354285ULL);
 
     // Winner: the v1 selection math, byte-identical.
     uint8_t seed1[32]; memset(seed1, 7, 32);

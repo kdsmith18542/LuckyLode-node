@@ -315,6 +315,8 @@ void *chainparams_commandline(void *ptr)
             // attempts + relaxed consecutive-PoS cap apply from genesis
             // (PoS is impossible before h151 anyway: 150-conf stake age).
             mainParams.consensus.nStakeRetryActivationHeight = 1;
+            // Balance-aware Prize Draw budget from genesis (rev 1.4).
+            mainParams.consensus.nPrizeBalanceBudgetActivationHeight = 0;
         }
 
         // this includes VRSCTEST, unlike the checkpoints and changes below
@@ -429,6 +431,10 @@ public:
         // activates the bounded-attempt rule at h200 (PoS impossible before
         // h151 anyway; 200 leaves a visible pre-activation window).
         consensus.nStakeRetryActivationHeight = 200;
+        // Rev 1.4 balance-aware Draw budget: activate at the h1200 epoch
+        // boundary (epoch 400 at the testnet epoch length of 3). Earlier
+        // epochs keep the legacy budget so existing claims replay.
+        consensus.nPrizeBalanceBudgetActivationHeight = 1200;
         consensus.nMaxFutureBlockTime = 7 * 60;
 
         nDefaultPort = 19270;
@@ -625,6 +631,9 @@ public:
         // early so the solo-PoS e2e (zero-PoW chain advance) exercises the
         // new rule within a short chain.
         consensus.nStakeRetryActivationHeight = 10;
+        // Rev 1.4 balance-aware Draw budget from genesis on regtest so
+        // the draw-assembly suite exercises the new formula.
+        consensus.nPrizeBalanceBudgetActivationHeight = 0;
         consensus.nMaxFutureBlockTime = 7 * 60; // 7 mins
         assert(maxUint/UintToArith256(consensus.powLimit) >= consensus.nPowAveragingWindow);
         consensus.nPowMaxAdjustDown = 0; // Turn off adjustment down
