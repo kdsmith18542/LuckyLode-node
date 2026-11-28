@@ -28,6 +28,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/thread.hpp>
 
+#include <deque>
 #include <openssl/conf.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -1209,88 +1210,27 @@ static bool AttemptToEvictConnection(bool fPreferNewConnection) {
     return true;
 }
 
-static void AcceptConnection(const ListenSocket& hListenSocket) {
-    struct sockaddr_storage sockaddr;
-    socklen_t len = sizeof(sockaddr);
-    SOCKET hSocket = accept(hListenSocket.socket, (struct sockaddr*)&sockaddr, &len);
+// Inbound handshakes block: the wire sniff waits up to 2 s and the TLS
+// accept up to 5 s, and both used to run on the single select loop — one
+// silent peer stalled all P2P I/O (security audit H3). The accept path
+// now only enforces limits and queues the socket; a small worker pool
+// performs the sniff/handshake and registers the CNode.
+struct PendingInboundHandshake {
+    SOCKET hSocket;
     CAddress addr;
-    int nInbound = 0;
-    int nMaxInbound = nMaxConnections - MAX_OUTBOUND_CONNECTIONS;
+    bool whitelisted;
+};
 
-    if (hSocket != INVALID_SOCKET)
-        if (!addr.SetSockAddr((const struct sockaddr*)&sockaddr))
-            LogPrintf("Warning: Unknown socket family\n");
+static boost::mutex mutexPendingInboundHandshakes;
+static boost::condition_variable condPendingInboundHandshakes;
+static std::deque<PendingInboundHandshake> vPendingInboundHandshakes;
+static const size_t MAX_PENDING_INBOUND_HANDSHAKES = 128;
 
-    bool whitelisted = hListenSocket.whitelisted || CNode::IsWhitelistedRange(addr);
-    int nInboundThisIP = 0;
+static void FinishInboundHandshake(SOCKET hSocket, CAddress addr, bool whitelisted)
+{
+    SSL *ssl = NULL;
 
-    {
-        LOCK(cs_vNodes);
-        struct sockaddr_storage tmpsockaddr;
-        socklen_t tmplen = sizeof(sockaddr);
-        BOOST_FOREACH(CNode* pnode, vNodes)
-        {
-            if (pnode->fInbound)
-            {
-                nInbound++;
-                if (pnode->addr.GetSockAddr((struct sockaddr*)&tmpsockaddr, &tmplen) && (tmplen == len) && (memcmp(&sockaddr, &tmpsockaddr, tmplen) == 0))
-                    nInboundThisIP++;
-            }
-        }
-    }
-
-    if (hSocket == INVALID_SOCKET)
-    {
-        int nErr = WSAGetLastError();
-        if (nErr != WSAEWOULDBLOCK)
-            LogPrintf("socket error accept failed: %s\n", NetworkErrorString(nErr));
-        return;
-    }
-
-    if (!IsSelectableSocket(hSocket))
-    {
-        LogPrintf("connection from %s dropped: non-selectable socket\n", addr.ToString());
-        CloseSocket(hSocket);
-        return;
-    }
-
-    if (CNode::IsBanned(addr) && !whitelisted)
-    {
-        LogPrintf("connection from %s dropped (banned)\n", addr.ToString());
-        CloseSocket(hSocket);
-        return;
-    }
-
-    if (nInbound >= nMaxInbound)
-    {
-        if (!AttemptToEvictConnection(whitelisted)) {
-            // No connection to evict, disconnect the new connection
-            LogPrint("net", "failed to find an eviction candidate - connection dropped (full)\n");
-            CloseSocket(hSocket);
-            return;
-        }
-    }
-
-    if (nInboundThisIP >= MAX_INBOUND_FROMIP)
-    {
-        // No connection to evict, disconnect the new connection
-        LogPrint("net", "too many connections from %s, connection refused\n", addr.ToString());
-        CloseSocket(hSocket);
-        return;
-    }
-
-    // According to the internet TCP_NODELAY is not carried into accepted sockets
-    // on all platforms.  Set it again here just to be sure.
-    int set = 1;
-#ifdef _WIN32
-    setsockopt(hSocket, IPPROTO_TCP, TCP_NODELAY, (const char*)&set, sizeof(int));
-#else
-    setsockopt(hSocket, IPPROTO_TCP, TCP_NODELAY, (void*)&set, sizeof(int));
-#endif
-
-SSL *ssl = NULL;
-
-SetSocketNonBlocking(hSocket, true);
+    SetSocketNonBlocking(hSocket, true);
 
 #ifdef USE_TLS
 /* TCP connection is ready. Do server side SSL. */
@@ -1386,6 +1326,44 @@ if (CNode::GetTlsValidate())
 }
 #endif // USE_TLS
 
+    // The accept path checked the limits before the handshake finished;
+    // handshakes run concurrently, so re-check at registration or a burst
+    // could overshoot nMaxInbound / MAX_INBOUND_FROMIP (the old serialized
+    // accept loop re-checked on every connection).
+    {
+        LOCK(cs_vNodes);
+        int nInbound = 0;
+        int nFromIP = 0;
+        struct sockaddr_storage wantaddr;
+        socklen_t wantlen = sizeof(wantaddr);
+        bool haveAddr = addr.GetSockAddr((struct sockaddr*)&wantaddr, &wantlen);
+        BOOST_FOREACH(CNode* pnode, vNodes)
+        {
+            if (!pnode->fInbound)
+                continue;
+            nInbound++;
+            if (!haveAddr)
+                continue;
+            struct sockaddr_storage peeraddr;
+            socklen_t peerlen = sizeof(peeraddr);
+            if (pnode->addr.GetSockAddr((struct sockaddr*)&peeraddr, &peerlen) &&
+                peerlen == wantlen && memcmp(&peeraddr, &wantaddr, wantlen) == 0)
+                nFromIP++;
+        }
+        if (nInbound >= nMaxConnections - MAX_OUTBOUND_CONNECTIONS ||
+            nFromIP >= MAX_INBOUND_FROMIP)
+        {
+            LogPrint("net", "inbound handshake from %s refused at registration (limits)\n", addr.ToString());
+            if (ssl)
+            {
+                SSL_shutdown(ssl);
+                SSL_free(ssl);
+            }
+            CloseSocket(hSocket);
+            return;
+        }
+    }
+
     CNode* pnode = new CNode(hSocket, addr, "", true, ssl);
     pnode->AddRef();
     pnode->fWhitelisted = whitelisted;
@@ -1397,6 +1375,128 @@ if (CNode::GetTlsValidate())
         vNodes.push_back(pnode);
     }
 }
+
+static void ThreadInboundHandshake()
+{
+    while (true)
+    {
+        boost::this_thread::interruption_point();
+        PendingInboundHandshake job;
+        {
+            boost::unique_lock<boost::mutex> lock(mutexPendingInboundHandshakes);
+            while (vPendingInboundHandshakes.empty())
+            {
+                condPendingInboundHandshakes.timed_wait(
+                    lock, boost::posix_time::microsec_clock::universal_time()
+                              + boost::posix_time::milliseconds(500));
+                boost::this_thread::interruption_point();
+            }
+            job = vPendingInboundHandshakes.front();
+            vPendingInboundHandshakes.pop_front();
+        }
+        FinishInboundHandshake(job.hSocket, job.addr, job.whitelisted);
+    }
+}
+
+static void AcceptConnection(const ListenSocket& hListenSocket) {
+    struct sockaddr_storage sockaddr;
+    socklen_t len = sizeof(sockaddr);
+    SOCKET hSocket = accept(hListenSocket.socket, (struct sockaddr*)&sockaddr, &len);
+    CAddress addr;
+    int nInbound = 0;
+    int nMaxInbound = nMaxConnections - MAX_OUTBOUND_CONNECTIONS;
+
+    if (hSocket != INVALID_SOCKET)
+        if (!addr.SetSockAddr((const struct sockaddr*)&sockaddr))
+            LogPrintf("Warning: Unknown socket family\n");
+
+    bool whitelisted = hListenSocket.whitelisted || CNode::IsWhitelistedRange(addr);
+    int nInboundThisIP = 0;
+
+    {
+        LOCK(cs_vNodes);
+        struct sockaddr_storage tmpsockaddr;
+        socklen_t tmplen = sizeof(sockaddr);
+        BOOST_FOREACH(CNode* pnode, vNodes)
+        {
+            if (pnode->fInbound)
+            {
+                nInbound++;
+                if (pnode->addr.GetSockAddr((struct sockaddr*)&tmpsockaddr, &tmplen) && (tmplen == len) && (memcmp(&sockaddr, &tmpsockaddr, tmplen) == 0))
+                    nInboundThisIP++;
+            }
+        }
+    }
+
+    if (hSocket == INVALID_SOCKET)
+    {
+        int nErr = WSAGetLastError();
+        if (nErr != WSAEWOULDBLOCK)
+            LogPrintf("socket error accept failed: %s\n", NetworkErrorString(nErr));
+        return;
+    }
+
+    if (!IsSelectableSocket(hSocket))
+    {
+        LogPrintf("connection from %s dropped: non-selectable socket\n", addr.ToString());
+        CloseSocket(hSocket);
+        return;
+    }
+
+    if (CNode::IsBanned(addr) && !whitelisted)
+    {
+        LogPrintf("connection from %s dropped (banned)\n", addr.ToString());
+        CloseSocket(hSocket);
+        return;
+    }
+
+    if (nInbound >= nMaxInbound)
+    {
+        if (!AttemptToEvictConnection(whitelisted)) {
+            // No connection to evict, disconnect the new connection
+            LogPrint("net", "failed to find an eviction candidate - connection dropped (full)\n");
+            CloseSocket(hSocket);
+            return;
+        }
+    }
+
+    if (nInboundThisIP >= MAX_INBOUND_FROMIP)
+    {
+        // No connection to evict, disconnect the new connection
+        LogPrint("net", "too many connections from %s, connection refused\n", addr.ToString());
+        CloseSocket(hSocket);
+        return;
+    }
+
+    // According to the internet TCP_NODELAY is not carried into accepted sockets
+    // on all platforms.  Set it again here just to be sure.
+    int set = 1;
+#ifdef _WIN32
+    setsockopt(hSocket, IPPROTO_TCP, TCP_NODELAY, (const char*)&set, sizeof(int));
+#else
+    setsockopt(hSocket, IPPROTO_TCP, TCP_NODELAY, (void*)&set, sizeof(int));
+#endif
+
+    // Hand the blocking wire sniff + TLS accept to a worker (audit H3).
+    // Bounded: an accept flood that outruns the workers is dropped
+    // rather than queued.
+    {
+        boost::unique_lock<boost::mutex> lock(mutexPendingInboundHandshakes);
+        if (vPendingInboundHandshakes.size() >= MAX_PENDING_INBOUND_HANDSHAKES)
+        {
+            LogPrint("net", "inbound handshake queue full, dropping %s\n", addr.ToString());
+            CloseSocket(hSocket);
+            return;
+        }
+        PendingInboundHandshake job;
+        job.hSocket = hSocket;
+        job.addr = addr;
+        job.whitelisted = whitelisted;
+        vPendingInboundHandshakes.push_back(job);
+    }
+    condPendingInboundHandshakes.notify_one();
+}
+
 
 #if defined(USE_TLS)
 void ThreadNonTLSPoolsCleaner()
@@ -2240,6 +2340,12 @@ void StartNode(boost::thread_group& threadGroup, CScheduler& scheduler)
 
     // Send and receive from sockets, accept connections
     threadGroup.create_thread(boost::bind(&TraceThread<void (*)()>, "net", &ThreadSocketHandler));
+
+    // Inbound wire sniff + TLS accept (blocking; kept off the net thread —
+    // security audit H3). Four workers bound how long a silent peer can
+    // delay legitimate inbound handshakes.
+    for (int i = 0; i < 4; i++)
+        threadGroup.create_thread(boost::bind(&TraceThread<void (*)()>, "in-hs", &ThreadInboundHandshake));
 
     // Initiate outbound connections from -addnode
     threadGroup.create_thread(boost::bind(&TraceThread<void (*)()>, "addcon", &ThreadOpenAddedConnections));

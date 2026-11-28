@@ -10063,95 +10063,50 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             ReadCompactSize(vRecv); // ignore tx count; assume it is 0.
         }
 
-        LOCK(cs_main);
-
         if (nCount == 0) {
             // Nothing interesting. Stop asking this peers for more headers.
             return true;
         }
 
-        // If we already know the last header in the message, then it contains
-        // no new information for us.  In this case, we do not request
-        // more headers later.  This prevents multiple chains of redundant
-        // getheader requests from running in parallel if triggered by incoming
-        // blocks while the node is still in initial headers sync.
-        //
-        // (Allow disabling optimization in case there are unexpected problems.)
+        // Fine-grained cs_main (security audit H4): the handler used to
+        // hold the lock across all 2,000 headers, and every LuckyHash PoW
+        // check is an Argon2 verification — one batch starved RPC and
+        // block processing for seconds. Take the lock per header instead;
+        // mapBlockIndex entries are never erased, so pindexLast stays
+        // valid outside it.
         bool hasNewHeaders = true;
-        if (GetBoolArg("-optimize-getheaders", false) && IsInitialBlockDownload(chainparams)) {
-            hasNewHeaders = (mapBlockIndex.count(headers.back().GetHash(headers.back().hashPrevBlock.IsNull() ? 0 : (mapBlockIndex.count(headers.back().hashPrevBlock) ? mapBlockIndex[headers.back().hashPrevBlock]->GetHeight() + 1 : 0))) == 0);
+        if (GetBoolArg("-optimize-getheaders", false)) {
+            LOCK(cs_main);
+            if (IsInitialBlockDownload(chainparams)) {
+                hasNewHeaders = (mapBlockIndex.count(headers.back().GetHash(headers.back().hashPrevBlock.IsNull() ? 0 : (mapBlockIndex.count(headers.back().hashPrevBlock) ? mapBlockIndex[headers.back().hashPrevBlock]->GetHeight() + 1 : 0))) == 0);
+            }
         }
 
         CBlockIndex *pindexLast = NULL;
         BOOST_FOREACH(const CBlockHeader& header, headers) {
-            /*
-            auto lastIndex = mapBlockIndex.find(header.hashPrevBlock);
-            auto thisIndex = mapBlockIndex.find(header.GetHash());
-
-            if (pindexLast == NULL)
-            {
-                if (lastIndex != mapBlockIndex.end())
-                {
-                    CBlockIndex *pidx = lastIndex->second;
-                    if (pidx)
-                    {
-                        printf("lastIndex->GetBlockHash(): %s, header.hashPrevBlock: %s\n", pidx->GetBlockHash().GetHex().c_str(), header.hashPrevBlock.GetHex().c_str());
-                    }
-                }
-                if (thisIndex != mapBlockIndex.end())
-                {
-                    CBlockIndex *pidx = thisIndex->second;
-                    if (pidx)
-                    {
-                        printf("thisIndex->GetBlockHash(): %s, thisIndex->GetBlockHeader().GetHash(): %s\n", pidx->GetBlockHash().GetHex().c_str(), pidx->GetBlockHeader().GetHash().GetHex().c_str());
-                    }
-                }
-            }
-            */
-
             CValidationState state;
-            if (pindexLast != NULL && header.hashPrevBlock != pindexLast->GetBlockHash()) {
-
-                /*
-                if (lastIndex != mapBlockIndex.end())
-                {
-                    CBlockIndex *pidx = lastIndex->second;
-                    if (pidx)
+            int32_t futureblock = 0;
+            {
+                LOCK(cs_main);
+                if (pindexLast != NULL && header.hashPrevBlock != pindexLast->GetBlockHash()) {
+                    Misbehaving(pfrom->GetId(), 20);
+                    return error("non-continuous headers sequence");
+                }
+                if (!AcceptBlockHeader(&futureblock, header, state, chainparams, &pindexLast)) {
+                    int nDoS;
+                    if (state.IsInvalid(nDoS) && (futureblock == 0 || nDoS >= 100))
                     {
-                        printf("lastIndex->GetBlockHash(): %s, header.hashPrevBlock: %s\n", pidx->GetBlockHash().GetHex().c_str(), header.hashPrevBlock.GetHex().c_str());
+                        Misbehaving(pfrom->GetId(), nDoS);
+                        return error("invalid header received");
                     }
-                }
-                else
-                {
-                    printf("header.hashPrevBlock: %s\n", header.hashPrevBlock.GetHex().c_str());
-                }
-
-                if (thisIndex != mapBlockIndex.end())
-                {
-                    CBlockIndex *pidx = thisIndex->second;
-                    if (pidx)
-                    {
-                        printf("thisIndex->GetBlockHash(): %s, thisIndex->GetBlockHeader().GetHash(): %s\n", pidx->GetBlockHash().GetHex().c_str(), pidx->GetBlockHeader().GetHash().GetHex().c_str());
-                    }
-                }
-                */
-
-                Misbehaving(pfrom->GetId(), 20);
-                return error("non-continuous headers sequence");
-            }
-            int32_t futureblock;
-            if (!AcceptBlockHeader(&futureblock, header, state, chainparams, &pindexLast)) {
-                int nDoS;
-                if (state.IsInvalid(nDoS) && (futureblock == 0 || nDoS >= 100))
-                {
-                    Misbehaving(pfrom->GetId(), nDoS);
-                    return error("invalid header received");
                 }
             }
         }
 
-        if (pindexLast)
+        if (pindexLast) {
+            LOCK(cs_main);
             UpdateBlockAvailability(pfrom->GetId(), pindexLast->GetBlockHash());
+        }
 
         // Temporary, until we're sure the optimization works
         if (nCount == MAX_HEADERS_RESULTS && pindexLast && !hasNewHeaders) {
@@ -10162,6 +10117,7 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             // Headers message had its maximum size; the peer may have more headers.
             // TODO: optimize: if pindexLast is an ancestor of chainActive.Tip or pindexBestHeader, continue
             // from there instead.
+            LOCK(cs_main);
             if ( pfrom->sendhdrsreq >= chainActive.Height()-MAX_HEADERS_RESULTS || pindexLast->GetHeight() != pfrom->sendhdrsreq )
             {
                 pfrom->sendhdrsreq = (int32_t)pindexLast->GetHeight();
@@ -10170,7 +10126,10 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             }
         }
 
-        CheckBlockIndex(chainparams.GetConsensus());
+        {
+            LOCK(cs_main);
+            CheckBlockIndex(chainparams.GetConsensus());
+        }
     }
 
     else if (strCommand == "block" && !fImporting && !fReindex) // Ignore blocks received while importing
