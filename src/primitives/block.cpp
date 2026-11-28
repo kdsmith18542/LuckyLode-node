@@ -356,7 +356,8 @@ void CBlockHeader::SetVerusV2Hash()
 //   out  = BLAKE3(mem || seed), compared big-endian vs target.
 // Consensus note (doc 05 Addendum A + doc 10 D2/D3): the strings "LMv1"
 // and "lowmine-pow/v1" are frozen construction identifiers, not branding.
-// Returns null on Argon2 failure (fail closed).
+// Returns the maximum hash on Argon2 failure: the null hash would pass
+// every target comparison (security audit M2), so fail closed loudly.
 uint256 CBlockHeader::GetLuckyHash(int32_t height) const
 {
     if (hashPrevBlock.IsNull())
@@ -372,7 +373,8 @@ uint256 CBlockHeader::GetLuckyHash(int32_t height) const
     const unsigned char *hb = (const unsigned char *)&ss[0];
     if (!ember::Hash(out, hb, ss.size(), nonce, (uint64_t)height))
     {
-        return uint256();
+        // Max hash: fails every target instead of passing like the null hash.
+        return uint256S("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
     }
     // LuckyHash output is big-endian bytes; uint256 stores little-endian,
     // so reverse on copy (GetHex then matches the frozen vectors).

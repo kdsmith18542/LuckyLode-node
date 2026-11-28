@@ -136,12 +136,12 @@ struct Params {
     // the bounded stake-attempt rule applies (nonce attempt counter +
     // relaxed consecutive-PoS cap). Pre-activation heights use the legacy
     // single-attempt rule, so old blocks keep validating.
-    int nStakeRetryActivationHeight;
+    int nStakeRetryActivationHeight = 0;
     // Prize Draw balance-aware budget (rev 1.4, doc 06 §6.7.3): first
     // epoch boundary at which the 2%-of-balance term applies. Heights
     // below use the legacy inflow-only formula so old claims/replays
     // stay valid.
-    int nPrizeBalanceBudgetActivationHeight;
+    int nPrizeBalanceBudgetActivationHeight = 0;
 
     /* applied to all block times */
     int64_t nMaxFutureBlockTime;

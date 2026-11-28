@@ -883,8 +883,15 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     // their params as usual; a bare -ac_name=LUCKYLODE boot selects MAIN,
     // whose genesis is the ceremony pin in CMainParams (DRAFT until
     // sign-off — do not mine or publish this chain).
-    if (mapMultiArgs.count("-ac_algo") && !mapMultiArgs["-ac_algo"].empty() && (mapMultiArgs["-ac_algo"][0] == "luckyhash" || mapMultiArgs["-ac_algo"][0] == "emberhash"))
+    // Use GetArg, not mapMultiArgs: komodo_args() force-sets the algorithm
+    // via OverrideSetArg (mapArgs only), so a conf/argv-less -testnet must
+    // still select testnet params (security audit H1). Reject the
+    // contradictory -regtest + -testnet combination explicitly.
+    const std::string algoArg = GetArg("-ac_algo", "");
+    if (algoArg == "luckyhash" || algoArg == "emberhash")
     {
+        if (IsArgSet("-regtest") && IsArgSet("-testnet"))
+            return InitError(_("-regtest and -testnet cannot be used together"));
         if (IsArgSet("-regtest"))
             SelectParams(CBaseChainParams::REGTEST);
         else if (IsArgSet("-testnet"))
@@ -898,7 +905,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     // POW_LIMIT makes each one a ~5-minute CPU grind. Hard-gated to
     // -regtest + an explicit flag; mainnet/testnet and the KATs keep the
     // frozen constant (PowLimit() is unchanged when no override is set).
-    if (IsArgSet("-regtest") && IsArgSet("-lucky-pow-limit"))
+    if (Params().NetworkIDString() == "regtest" && IsArgSet("-lucky-pow-limit"))
     {
         uint256 customLimit = uint256S(GetArg("-lucky-pow-limit", ""));
         if (!customLimit.IsNull())
@@ -1091,6 +1098,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (ASSETCHAINS_ALGO == ASSETCHAINS_LUCKYHASH) {
             return InitError(_("Lucky Lode: -prune is not supported on LuckyHash chains (pruned nodes cannot validate draw claims). Run an archival node."));
         }
+    }
+    // Lucky Lode: the Luckynode Draw resolves identity registration
+    // transactions through myGetTransaction, which needs the tx index
+    // (security audit H2). Fail closed instead of silently producing zero
+    // entrants and forking away from archival nodes.
+    if (ASSETCHAINS_ALGO == ASSETCHAINS_LUCKYHASH && !GetBoolArg("-txindex", true)) {
+        return InitError(_("Lucky Lode: -txindex=0 is not supported on LuckyHash chains (the Luckynode Draw needs the transaction index). Run with -txindex=1."));
     }
 
     RegisterAllCoreRPCCommands(tableRPC);

@@ -3965,9 +3965,18 @@ uint32_t LuckyPrizeEpoch()
         // 2880 mainnet (~48 h at 60 s blocks), 3 testnet; regtest may
         // override for fast draw proofs (doc 06 §6.7).
         int64_t v = GetArg("-lucky-prize-epoch", 0);
+        // Reject values that truncate to zero or overflow uint32 (security
+        // audit M1: 2^32 used to yield epoch 0 and SIGFPE in ConnectBlock).
+        if (v < 0 || v > 0xffffffffLL)
+        {
+            LogPrintf("lucky-prize-epoch %lld is invalid (1..4294967295); using the network default\n", (long long)v);
+            v = 0;
+        }
         cached = Params().NetworkIDString() == "regtest" && v >= 1
                      ? (uint32_t)v
                      : (Params().NetworkIDString() == "main" ? 2880 : 3);
+        if (cached == 0)
+            cached = 3; // never divide by zero
         if (Params().NetworkIDString() == "regtest" && v >= 1 && (uint32_t)v != cached)
             LogPrintf("regtest: lucky prize epoch overridden to %u\n", cached);
     }
