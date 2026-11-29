@@ -142,6 +142,11 @@ struct Params {
     // below use the legacy inflow-only formula so old claims/replays
     // stay valid.
     int nPrizeBalanceBudgetActivationHeight = 0;
+    // Stake-weighted Draw (H6): from this height an entrant's weight is
+    // its staked value in the trailing epoch × tenure tier instead of
+    // the tenure tier alone. Mainnet/regtest 0, testnet 1200 (the
+    // rev 1.4 budget activation window).
+    int nPrizeStakeWeightActivationHeight = 0;
 
     /* applied to all block times */
     int64_t nMaxFutureBlockTime;

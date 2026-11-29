@@ -51,6 +51,16 @@ int main()
     CHECK(BudgetWithBalance(100, 5, PRIZE_SLICE_BPS, PRIZE_SEED, PRIZE_BALANCE_BPS) == 5ULL);
     CHECK(BudgetWithBalance(2952381, 2952381, PRIZE_SLICE_BPS, 0, PRIZE_BALANCE_BPS) == 354285ULL);
 
+    // Stake-weighted Draw (H6): weight = staked sats × tenure tier /
+    // 1000, saturating; the minimum stake is 1 LKYL.
+    CHECK(PRIZE_MIN_STAKE_SATS == 100000000ULL);
+    CHECK(StakeWeight(100000000ULL, 1000) == 100000000ULL);
+    CHECK(StakeWeight(100000000ULL, 1500) == 150000000ULL);
+    CHECK(StakeWeight(100000000ULL, 2000) == 200000000ULL);
+    CHECK(StakeWeight(0, 2000) == 0);
+    CHECK(StakeWeight(2100000000000000ULL, 2000) == 4200000000000000ULL);
+    CHECK(StakeWeight(~uint64_t(0), 2000) == ~uint64_t(0)); // saturates
+
     // Winner: the v1 selection math, byte-identical.
     uint8_t seed1[32]; memset(seed1, 7, 32);
     uint8_t seed2[32]; memset(seed2, 9, 32);

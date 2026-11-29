@@ -4098,6 +4098,17 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
     // trailing epoch instead. A live ln- identity necessarily has an
     // identity output in that window (registration, update or heartbeat).
     static const size_t MAX_PRIZE_ENTRANTS = 10000;
+    // Stake-weighted Draw (H6): weight = staked value proven by the
+    // coinstake output (vout[0], consensus-bound to the staker's source
+    // address) paying the entrant's primary address in the window, times
+    // the tenure tier. Regtest can force tenure weights so the assembly
+    // suite (PoW generate) still exercises the claim path.
+    bool stakeWeights =
+        boundary >= (uint32_t)Params().GetConsensus().nPrizeStakeWeightActivationHeight;
+    if (stakeWeights && Params().NetworkIDString() == "regtest" &&
+        !GetBoolArg("-lucky-prize-stake-weight", true))
+        stakeWeights = false;
+    std::map<uint160, uint64_t> stakeByKey; // normalized destination -> staked sats
     {
         CBlockIndex *pscan = boundaryParent;
         for (uint32_t i = 0; i < epochLen && pscan; i++, pscan = pscan->pprev)
@@ -4126,6 +4137,21 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
                                       __func__, epochNum, (unsigned)MAX_PRIZE_ENTRANTS);
                             return draw;
                         }
+                    }
+                }
+            }
+            if (stakeWeights && block.IsLuckyPOSBlock() && !block.vtx.empty())
+            {
+                const CTransaction &stakeTx = block.vtx.back();
+                if (!stakeTx.vout.empty() && stakeTx.vout[0].nValue > 0)
+                {
+                    CTxDestination stakeDest;
+                    if (ExtractDestination(stakeTx.vout[0].scriptPubKey, stakeDest) &&
+                        IsValidDestination(stakeDest))
+                    {
+                        uint64_t v = (uint64_t)stakeTx.vout[0].nValue;
+                        uint64_t &acc = stakeByKey[GetDestinationID(stakeDest)];
+                        acc = (acc + v < acc) ? ~uint64_t(0) : acc + v;
                     }
                 }
             }
@@ -4168,7 +4194,25 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
                 tenureSecs = (int64_t)boundaryParent->nTime - (int64_t)firstBlock->nTime;
             // else: registration not on this branch — base tier.
         }
-        uint64_t weight = tenureSecs >= 90 * 86400 ? 2000 : (tenureSecs >= 30 * 86400 ? 1500 : 1000);
+        uint64_t tier = tenureSecs >= 90 * 86400 ? 2000 : (tenureSecs >= 30 * 86400 ? 1500 : 1000);
+        uint64_t weight;
+        if (stakeWeights)
+        {
+            uint64_t stake = 0;
+            if (IsValidDestination(ident.primaryAddresses[0]))
+            {
+                auto sit = stakeByKey.find(GetDestinationID(ident.primaryAddresses[0]));
+                if (sit != stakeByKey.end())
+                    stake = sit->second;
+            }
+            if (stake < lucky_prize::PRIZE_MIN_STAKE_SATS)
+                continue; // no stake in the window: the Draw is the stakers' layer
+            weight = lucky_prize::StakeWeight(stake, tier);
+        }
+        else
+        {
+            weight = tier;
+        }
         std::string idHex = identID.GetHex();
         entrants.push_back(std::make_pair(idHex, weight));
         idScripts[idHex] = std::make_pair(

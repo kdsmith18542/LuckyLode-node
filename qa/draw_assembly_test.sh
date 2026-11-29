@@ -104,6 +104,7 @@ start_node() { # start_node [extra flags...]
         -rpcuser=u -rpcpassword=p -rpcport=$RPCPORT -port=$PPORT \
         -listen=0 -dnsseed=0 -maxconnections=0 -daemon -rpcservertimeout=3600 \
         -lucky-prize-epoch="$DRAW_EPOCH" -lucky-era-scale="$DRAW_SCALE" \
+        -lucky-prize-stake-weight=0 \
         -lucky-coinbase-maturity=2 \
         -lucky-pow-limit=7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff \
         "$@" >/dev/null 2>&1 || die "node failed to start"

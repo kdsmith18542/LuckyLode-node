@@ -48,6 +48,21 @@ static const uint64_t PRIZE_BALANCE_DENOM = 10000;
 // seed sat dead (doc 06 §6.7.3).
 static const uint64_t PRIZE_SEED_RELEASE_DIVISOR = 1000;
 
+// Minimum staked value for Draw weight: 1 LKYL (sats). An identity with
+// no coinstake to its primary address in the window has no weight — the
+// Draw is the stakers' layer (doc 06 §6.7.2).
+static const uint64_t PRIZE_MIN_STAKE_SATS = 100000000ULL;
+
+/// Stake-weighted draw weight: staked sats × tenure tier / 1000
+/// (tiers 1000/1500/2000), saturating. Splitting coins across
+/// identities is weight-neutral: the same coins produce the same
+/// coinstakes, and only one address is paid per stake.
+inline uint64_t StakeWeight(uint64_t stakeSats, uint64_t tierBps)
+{
+    __uint128_t w = (__uint128_t)stakeSats * (__uint128_t)tierBps / 1000;
+    return w > ~uint64_t(0) ? ~uint64_t(0) : (uint64_t)w;
+}
+
 /// Credit one block's overflow into the fund (saturating).
 inline uint64_t Credit(uint64_t balance, uint64_t overflow)
 {

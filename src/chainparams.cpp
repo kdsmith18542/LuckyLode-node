@@ -317,6 +317,8 @@ void *chainparams_commandline(void *ptr)
             mainParams.consensus.nStakeRetryActivationHeight = 1;
             // Balance-aware Prize Draw budget from genesis (rev 1.4).
             mainParams.consensus.nPrizeBalanceBudgetActivationHeight = 0;
+            // Stake-weighted Draw from genesis (H6).
+            mainParams.consensus.nPrizeStakeWeightActivationHeight = 0;
         }
 
         // this includes VRSCTEST, unlike the checkpoints and changes below
@@ -435,6 +437,10 @@ public:
         // boundary (epoch 400 at the testnet epoch length of 3). Earlier
         // epochs keep the legacy budget so existing claims replay.
         consensus.nPrizeBalanceBudgetActivationHeight = 1200;
+        // Stake-weighted Draw at the same boundary. The assembly suite
+        // passes -lucky-prize-stake-weight=0 (regtest-only) so its PoW
+        // blocks keep exercising the claim path.
+        consensus.nPrizeStakeWeightActivationHeight = 1200;
         consensus.nMaxFutureBlockTime = 7 * 60;
 
         nDefaultPort = 19270;
@@ -634,6 +640,7 @@ public:
         // Rev 1.4 balance-aware Draw budget from genesis on regtest so
         // the draw-assembly suite exercises the new formula.
         consensus.nPrizeBalanceBudgetActivationHeight = 0;
+        consensus.nPrizeStakeWeightActivationHeight = 0;
         consensus.nMaxFutureBlockTime = 7 * 60; // 7 mins
         assert(maxUint/UintToArith256(consensus.powLimit) >= consensus.nPowAveragingWindow);
         consensus.nPowMaxAdjustDown = 0; // Turn off adjustment down
