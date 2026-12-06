@@ -227,11 +227,22 @@ done
 
 # --- 6. renewal -------------------------------------------------------------
 log "renewal heartbeat"
+# Land the heartbeat IN an epoch-boundary block (testnet h120/h121 shape):
+# liveness resolves identities as of the boundary, so this update makes the
+# identity live for that epoch, and the claim must land in the very next
+# block. a89a397a's entrant scan stopped at the boundary parent, missed the
+# update and rejected that claim — fresh nodes stalled at testnet h121.
+while :; do
+    PRE_H="$(height)" || { die "RPC lost before the boundary heartbeat"; exit 1; }
+    [ $(( (PRE_H + 1) % DRAW_EPOCH )) -eq 0 ] && break
+    cli generate 1 >/dev/null || { die "pre-boundary generate failed"; exit 1; }
+done
 IDENT_JSON="$(cli getidentity 'ln-drawtest.LUCKYLODE@' | python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin)['identity']))")"
 cli updateidentity "$IDENT_JSON" >/dev/null || die "updateidentity failed"
 cli generate 1 >/dev/null || die "heartbeat-confirm generate failed"
 U="$(height)"
-log "heartbeat confirmed at h$U; mining for the renewal claim"
+[ $(( U % DRAW_EPOCH )) -eq 0 ] || { die "heartbeat confirmed at h$U, not on a boundary"; exit 1; }
+log "heartbeat confirmed in boundary block h$U; mining for the renewal claim"
 RENEW_H=0; RENEW_V=0; RENEW_PARENT=0
 for i in $(seq 1 $(( DRAW_EPOCH * 2 + 4 ))); do
     RENEW_PARENT="$(tip_prize)"
@@ -241,6 +252,7 @@ for i in $(seq 1 $(( DRAW_EPOCH * 2 + 4 ))); do
     if [ -n "$RHIT" ]; then RENEW_H="$RHH"; RENEW_V="$RHIT"; break; fi
 done
 [ "$RENEW_H" != "0" ] || die "no renewal claim after heartbeat"
+[ "$RENEW_H" = "$(( U + 1 ))" ] || { die "renewal claim at h$RENEW_H, expected h$(( U + 1 )) (first block after the boundary)"; exit 1; }
 log "renewal claim at h$RENEW_H: $RENEW_V sats (parent prize $RENEW_PARENT)"
 
 # --- 7. reorg conservation (the claim is still the tip) ----------------------

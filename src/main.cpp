@@ -4018,6 +4018,21 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
         boundaryParent = boundaryParent->pprev;
     if (!boundaryParent)
         return draw;
+    // The boundary block itself, once it is on the branch (claims at
+    // heights > boundary). Liveness resolves identities as of `boundary`,
+    // so an `ln-` update confirmed IN the boundary block makes its owner
+    // an entrant — the entrant scan must read that block too, or replays
+    // diverge from the chain (testnet h121: ln-vps1's update at h120).
+    // A claim inside the boundary block cannot see that block's updates.
+    CBlockIndex *boundaryBlock = nullptr;
+    if ((uint32_t)pindexPrev->GetHeight() >= boundary)
+    {
+        boundaryBlock = pindexPrev;
+        while (boundaryBlock && (uint32_t)boundaryBlock->GetHeight() > boundary)
+            boundaryBlock = boundaryBlock->pprev;
+        if (!boundaryBlock || boundaryBlock->pprev != boundaryParent)
+            return draw;
+    }
 
     // Per-epoch draw cache (see CachePrizeDraw above): the result is
     // fixed for (epoch, boundaryParent) — the budget/seed walks use
@@ -4026,7 +4041,9 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
     // boundaryParent hash, hence a new key). Invalid (empty-entrant)
     // draws are cached only briefly: a heartbeat may confirm mid-epoch
     // and make a later computation valid.
-    uint256 boundaryHash = boundaryParent->GetBlockHash();
+    // Keyed by the topmost block the entrant scan reads: a claim inside
+    // the boundary block and one after it see different identity sets.
+    uint256 boundaryHash = (boundaryBlock ? boundaryBlock : boundaryParent)->GetBlockHash();
     {
         LOCK(cs_prizeDrawCache);
         auto it = prizeDrawCache.find(std::make_pair(epochNum, boundaryHash));
@@ -4109,6 +4126,36 @@ CLuckyPrizeDraw ComputeLuckyPrizeDraw(uint32_t epochNum, CBlockIndex *pindexPrev
         !GetBoolArg("-lucky-prize-stake-weight", true))
         stakeWeights = false;
     std::map<uint160, uint64_t> stakeByKey; // normalized destination -> staked sats
+    if (boundaryBlock)
+    {
+        // Identity outputs only: the stake window (H6) stays the
+        // epochLen blocks ending at the boundary parent.
+        CBlock block;
+        if (!ReadBlockFromDisk(block, boundaryBlock, Params().GetConsensus()))
+        {
+            LogPrintf("%s: prize draw epoch %u: cannot read block %d\n",
+                      __func__, epochNum, boundaryBlock->GetHeight());
+            return draw;
+        }
+        for (const auto &tx : block.vtx)
+        {
+            for (const auto &txout : tx.vout)
+            {
+                CTxDestination dest;
+                if (ExtractDestination(txout.scriptPubKey, dest) &&
+                    dest.type() == typeid(CIdentityID))
+                {
+                    ids.insert(boost::get<CIdentityID>(dest));
+                }
+            }
+        }
+        if (ids.size() > MAX_PRIZE_ENTRANTS)
+        {
+            LogPrintf("%s: prize draw epoch %u: entrant cap reached (%u)\n",
+                      __func__, epochNum, (unsigned)MAX_PRIZE_ENTRANTS);
+            return draw;
+        }
+    }
     {
         CBlockIndex *pscan = boundaryParent;
         for (uint32_t i = 0; i < epochLen && pscan; i++, pscan = pscan->pprev)
